@@ -2,6 +2,7 @@ import SwiftUI
 
 enum Tab: String, CaseIterable {
     case camera  = "Camera"
+    case model   = "Model"
     case display = "Display"
     case status  = "Status"
 }
@@ -9,17 +10,22 @@ enum Tab: String, CaseIterable {
 struct ContentView: View {
     @State private var tab: Tab = .camera
 
-    // shared log across tabs
     @State private var log: String = ""
     @State private var statusLine: String = "Ready / প্রস্তুত"
+    @State private var shareLog = false
 
     // camera tab
+    @State private var report: ScanReport?
     @State private var games: [FoundGame] = []
     @State private var selected: Int = 0
     @State private var values: [String: Double] = [:]
-    @State private var ceilings: [String: Double] = [:]
     @State private var camBusy = false
     @State private var camStatus = "Scanning for Free Fire… / খোঁজা হচ্ছে…"
+    @State private var manualPick = ""
+
+    // model tab
+    @State private var modelIdx: Int = 7          // 15 Pro Max by default
+    @State private var modelStatus = "—"
 
     // display tab
     @State private var scale: Double = 1.0
@@ -36,6 +42,7 @@ struct ContentView: View {
                 Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea()
                 switch tab {
                 case .camera:  cameraTab
+                case .model:   modelTab
                 case .display: displayTab
                 case .status:  statusTab
                 }
@@ -46,6 +53,9 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear(perform: boot)
+        .sheet(isPresented: $shareLog) {
+            ShareSheet(items: [AppLog.shared.fileURL])
+        }
     }
 
     // MARK: - chrome
@@ -53,17 +63,15 @@ struct ContentView: View {
     private var tabBar: some View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases, id: \.self) { t in
-                Button {
-                    tab = t
-                } label: {
+                Button { tab = t } label: {
                     VStack(spacing: 3) {
                         Image(systemName: icon(t))
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                         Text(title(t))
-                            .font(.system(size: 10, weight: .medium))
+                            .font(.system(size: 9, weight: .medium))
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 8)
                     .foregroundColor(tab == t ? Color(red: 0.35, green: 0.85, blue: 1.0)
                                               : Color(red: 0.45, green: 0.48, blue: 0.55))
                     .background(tab == t ? Color(red: 0.10, green: 0.16, blue: 0.20)
@@ -78,6 +86,7 @@ struct ContentView: View {
     private func icon(_ t: Tab) -> String {
         switch t {
         case .camera:  return "camera.viewfinder"
+        case .model:   return "iphone"
         case .display: return "rectangle.3.group"
         case .status:  return "stethoscope"
         }
@@ -86,6 +95,7 @@ struct ContentView: View {
     private func title(_ t: Tab) -> String {
         switch t {
         case .camera:  return "Camera"
+        case .model:   return "Model"
         case .display: return "Display"
         case .status:  return "Status"
         }
@@ -98,11 +108,11 @@ struct ContentView: View {
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundColor(.white)
                 Spacer()
-                Text("v1.1")
+                Text("v1.2")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(Color(red: 0.4, green: 0.5, blue: 0.6))
             }
-            Text("শাহান ডেনসিটি — ক্যামেরা স্পিড ও ডিসপ্লে ঘনত্ব")
+            Text("শাহান ডেনসিটি — ক্যামেরা স্পিড, মডেল প্রিসেট ও ডিসপ্লে")
                 .font(.system(size: 12))
                 .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1.0))
         }
@@ -126,6 +136,13 @@ struct ContentView: View {
             .foregroundColor(Color(red: 0.55, green: 0.6, blue: 0.7))
     }
 
+    private func note(_ t: String) -> some View {
+        Text(t)
+            .font(.system(size: 11))
+            .foregroundColor(Color(red: 0.55, green: 0.6, blue: 0.7))
+            .lineSpacing(3)
+    }
+
     // MARK: - CAMERA
 
     private var cameraTab: some View {
@@ -136,18 +153,51 @@ struct ContentView: View {
                 card {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            label("In-game sensitivity / ইন-গেম সেনসিটিভিটি")
+                            label("Scan / স্ক্যান")
                             Spacer()
                             Button("Rescan / আবার") { scan() }
                                 .font(.system(size: 11, weight: .semibold))
                                 .buttonStyle(.bordered)
                                 .tint(.cyan)
                         }
+
+                        if let r = report {
+                            Text(r.summary)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(r.matched.isEmpty
+                                    ? Color(red: 1.0, green: 0.5, blue: 0.4)
+                                    : Color(red: 0.4, green: 1.0, blue: 0.6))
+                                .lineSpacing(3)
+
+                            if !r.rootsTried.isEmpty {
+                                note("roots tried:\n" + r.rootsTried.map { "  • \($0)" }.joined(separator: "\n"))
+                            }
+                            if !r.notes.isEmpty {
+                                note(r.notes.map { "• \($0)" }.joined(separator: "\n"))
+                            }
+                            if !r.allBundleIds.isEmpty {
+                                DisclosureGroup("All bundle ids seen (\(r.allBundleIds.count)) / সব আইডি") {
+                                    ScrollView(.horizontal) {
+                                        Text(r.allBundleIds.joined(separator: "\n"))
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundColor(.gray)
+                                    }
+                                    .frame(maxHeight: 140)
+                                }
+                                .font(.system(size: 11))
+                                .tint(.cyan)
+                            }
+                        } else {
+                            note("Not scanned yet / এখনো স্ক্যান হয়নি")
+                        }
+                    }
+                }
+
+                card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        label("Game / গেম")
                         if games.isEmpty {
-                            Text("Free Fire পাওয়া যায়নি। গেমটা একবার খুলে বন্ধ করুন, তারপর Rescan.\nFree Fire not found — launch it once, quit, then Rescan.")
-                                .font(.system(size: 12))
-                                .foregroundColor(Color(red: 1.0, green: 0.6, blue: 0.4))
-                                .lineSpacing(4)
+                            note("Free Fire পাওয়া যায়নি। গেমটা একবার খুলে বন্ধ করো, তারপর Rescan।\nFree Fire not found — launch it once, quit, then Rescan.")
                         } else {
                             Picker("", selection: $selected) {
                                 ForEach(Array(games.enumerated()), id: \.offset) { i, g in
@@ -159,6 +209,20 @@ struct ContentView: View {
                             Text(games[safe: selected]?.bundle ?? "")
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(.gray)
+
+                            HStack {
+                                label("Manual / ম্যানুয়াল")
+                                Spacer()
+                                Button("Load manual id") { manualLoad() }
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .buttonStyle(.bordered)
+                                    .tint(.orange)
+                            }
+                            TextField("bundle id or plist name", text: $manualPick)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textFieldStyle(.roundedBorder)
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
                         }
                     }
                 }
@@ -169,9 +233,13 @@ struct ContentView: View {
                             HStack {
                                 label("Values / মান")
                                 Spacer()
-                                Text(String(format: "ceiling %.1f (MAX_SENSITIVITY)", ceilingNow))
+                                Text(String(format: "ceiling %.1f (MAX_SENSITIVITY)", ModelPreset.ceiling))
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundColor(Color(red: 0.6, green: 0.65, blue: 0.75))
+                            }
+
+                            if values.isEmpty {
+                                note("কী পাওয়া যায়নি — গেমে সেটিংস একবার খুলে বন্ধ করো, তারপর Rescan।\nNo keys yet — open Free Fire's settings once, quit, Rescan.")
                             }
 
                             ForEach(Array(displayKeys.enumerated()), id: \.element.id) { _, k in
@@ -193,10 +261,7 @@ struct ContentView: View {
                                 }
                             }
 
-                            Text("0.00 → 1.00 is the game's own range. Above 1.00 the dump says it clamps (MAX_SENSITIVITY = 1) — try it anyway, harmless if ignored.\n১.০০ ছাড়া গেম ক্ল্যাম্প করতে পারে — তারও উপরে দিলে ক্ষতি নেই।")
-                                .font(.system(size: 11))
-                                .foregroundColor(Color(red: 0.55, green: 0.6, blue: 0.7))
-                                .lineSpacing(3)
+                            note("0.00 → 1.00 is the game's own range. Above 1.00 the dump says it clamps — harmless if ignored.\n১.০০ ছাড়া গেম ক্ল্যাম্প করতে পারে — তারও উপরে দিলে ক্ষতি নেই।")
                         }
                     }
 
@@ -204,7 +269,7 @@ struct ContentView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
                                 action("MAX all / সব ম্যাক্স", .green) { preset(1.0) }
-                                action("Restore dump defaults / ডিফল্ট", .gray) { presetDefaults() }
+                                action("Dump defaults / ডিফল্ট", .gray) { presetDefaults() }
                             }
                             HStack(spacing: 8) {
                                 action("Apply / প্রয়োগ", .blue) { applySens() }
@@ -219,7 +284,6 @@ struct ContentView: View {
                 }
 
                 dragBoostCard
-
                 Color.clear.frame(height: 6)
             }
             .padding(16)
@@ -239,15 +303,95 @@ struct ContentView: View {
                         .font(.system(size: 17, weight: .bold, design: .monospaced))
                         .foregroundColor(dragBoostColor)
                 }
-                Text("This one changes on-screen size — that is the trade. Move it and the panel stays 750×1334, but icons/text shrink or grow.\nএটা পর্দার সাইজ বদলায় — ওটাই বিনিময়। প্যানেল ৭৫০×১৩৩৪ থাকে, আইকন/টেক্সট ছোট-বড় হয়।")
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(red: 0.55, green: 0.6, blue: 0.7))
-                    .lineSpacing(3)
+                note("এটা পর্দার সাইজ বদলায় — ওটাই বিনিময়। প্যানেল ৭৫০×১৩৩৪ থাকে, আইকন/টেক্সট ছোট-বড় হয়।\nChanges on-screen size — that is the trade. Panel stays 750×1334, icons/text shrink or grow.")
                 Text(previewText)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(Color(red: 0.4, green: 1.0, blue: 0.6))
             }
         }
+    }
+
+    // MARK: - MODEL
+
+    private var modelTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                brand
+
+                card {
+                    VStack(alignment: .leading, spacing: 8) {
+                        label("Target phone / লক্ষ্য ফোন")
+                        Picker("", selection: $modelIdx) {
+                            ForEach(Array(ModelPreset.models.enumerated()), id: \.offset) { i, m in
+                                Text(m.name).tag(i)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(.cyan)
+
+                        if let m = currentModel {
+                            let rx = ModelPreset.ratioX(m)
+                            let ry = ModelPreset.ratioY(m)
+                            let sc = ModelPreset.canvasScale(for: m)
+                            let cp = ModelPreset.canvasPoints(at: sc, for: m)
+                            let sens = ModelPreset.sensitivityTarget(for: m)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                row("Target / লক্ষ্য", "\(m.w)×\(m.h) pts")
+                                row("This phone / এই ফোন", "\(ModelPreset.base.w)×\(ModelPreset.base.h) pts")
+                                row("Drag ratio X", String(format: "×%.3f  (%+.1f%%)", rx, (rx - 1) * 100))
+                                row("Drag ratio Y", String(format: "×%.3f  (%+.1f%%)", ry, (ry - 1) * 100))
+                                Divider().background(Color.white.opacity(0.15))
+                                row("Canvas scale", String(format: "%.3f×", sc))
+                                row("Canvas gives", "\(cp.w)×\(cp.h) pts")
+                                row("X match", cp.w >= m.w ? "✓ exact" : "✗ short \(m.w - cp.w) pts")
+                                row("Y match", cp.h >= m.h ? "✓ exact" : "✗ short \(m.h - cp.h) pts")
+                                Divider().background(Color.white.opacity(0.15))
+                                row("Sens want", String(format: "%.3f", sens.want))
+                                row("Sens gives", String(format: "%.3f  (%+.0f%%)",
+                                        sens.give, ModelPreset.deliveredBoost(sens.give) * 100))
+                            }
+                            .font(.system(size: 12, design: .monospaced))
+
+                            if cp.h < m.h {
+                                note("Y কম পাচ্ছে কারণ এই প্যানেল ১৬:৯, নতুন ফোন ১৯.৫:৯ — একটা স্কেল দিয়ে দুই অক্ষ মেলানো যায় না। ঘাটতি সেনসিটিভিটি দিয়ে পূরণ হয়।\nY falls short: 16:9 panel vs 19.5:9 phone. One scale cannot match both axes — sensitivity covers the gap.")
+                            }
+                        }
+                    }
+                }
+
+                card {
+                    VStack(alignment: .leading, spacing: 10) {
+                        label("Apply preset / প্রিসেট প্রয়োগ")
+                        HStack(spacing: 8) {
+                            action("Sensitivity only\nশুধু সেনসিটিভিটি", .green) { applyModelSens() }
+                            action("Canvas only\nশুধু ক্যানভাস", .cyan) { applyModelCanvas() }
+                        }
+                        action("Both — exact feel\nদুটোই — সম্পূর্ণ অনুভূতি", .blue) {
+                            applyModelSens(); applyModelCanvas()
+                        }
+                        Text(modelStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(statusColor(modelStatus))
+                            .lineSpacing(3)
+                    }
+                }
+
+                card {
+                    VStack(alignment: .leading, spacing: 6) {
+                        label("Honest limits / সৎ সীমা")
+                        note("• Sensitivity ১.০-এ ক্ল্যাম্প (MAX_SENSITIVITY = 1) — এর বেশি যাওয়া যায় না\n• Canvas সাইজ বদলায় — মডেল প্রিসেটের Canvas only / Both চাপলে আইকন ছোট হবে\n• গেমের কোডে ঢোকা যায় না, তাই সীমা নিজে বাড়ানো যায় না\n• সাইজ একেবারে রাখতে চাইলে শুধু Sensitivity only — সেটাই তোমার মূল অর্ডার")
+                    }
+                }
+
+                Color.clear.frame(height: 6)
+            }
+            .padding(16)
+        }
+    }
+
+    private var currentModel: PhoneModel? {
+        ModelPreset.models[safe: modelIdx]
     }
 
     // MARK: - DISPLAY
@@ -263,9 +407,7 @@ struct ContentView: View {
                         Text(currentText)
                             .font(.system(size: 20, weight: .semibold, design: .monospaced))
                             .foregroundColor(.white)
-                        Text("panel stays 750×1334 / প্যানেল অপরিবর্তিত")
-                            .font(.system(size: 11))
-                            .foregroundColor(.gray)
+                        note("panel stays 750×1334 / প্যানেল অপরিবর্তিত")
                     }
                 }
 
@@ -281,9 +423,9 @@ struct ContentView: View {
                         Slider(value: $scale, in: DensityEngine.minScale...DensityEngine.maxScale, step: 0.01)
                             .tint(scaleColor)
                         HStack(alignment: .top) {
-                            Text("0.80× — ছোট আইকন,\nবেশি আইটেম")
+                            Text("0.80× — ছোট আইকন,\nবেশি আইটেম, বেশি ড্র্যাগ")
                             Spacer()
-                            Text("1.30× — বড় আইকন,\nকম আইটেম")
+                            Text("1.30× — বড় আইকন,\nকম আইটেম, কম ড্র্যাগ")
                                 .multilineTextAlignment(.trailing)
                         }
                         .font(.system(size: 11))
@@ -344,7 +486,8 @@ struct ContentView: View {
                         row("iOS", DensityEngine.versionString())
                         row("Direct", probeDirect)
                         row("MDC", probeMDC)
-                        row("Camera path", camStatusShort)
+                        row("Games", games.isEmpty ? "none" : "\(games.count)")
+                        row("Log", AppLog.shared.sizeString())
                         Divider().background(Color.white.opacity(0.15))
                         Text(statusLine)
                             .font(.system(size: 12))
@@ -354,24 +497,33 @@ struct ContentView: View {
                 }
 
                 card {
-                    VStack(alignment: .leading, spacing: 6) {
-                        label("Log / লগ")
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            label("Log / লগ")
+                            Spacer()
+                            Button("Share / শেয়ার") { shareLog = true }
+                                .font(.system(size: 11, weight: .semibold))
+                                .buttonStyle(.bordered)
+                                .tint(.cyan)
+                            Button("Clear") { AppLog.shared.clear(); log = "" }
+                                .font(.system(size: 11, weight: .semibold))
+                                .buttonStyle(.bordered)
+                                .tint(.red)
+                        }
                         Text(log.isEmpty ? "—" : log)
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(Color(red: 0.65, green: 0.7, blue: 0.78))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .lineLimit(20)
+                            .lineLimit(40)
                             .lineSpacing(3)
+                        note("ফাইল: Documents/ShahanDensity.log — Share চাপলে পাঠানো যাবে।")
                     }
                 }
 
                 card {
                     VStack(alignment: .leading, spacing: 6) {
                         label("What ships / যা আছে")
-                        Text("• Sensitivity writer — no size change, size untouched\n  সেনসিটিভিটি লেখা — সাইজ বদলায় না\n• Drag boost — canvas, size does change\n  ড্র্যাগ বুস্ট — ক্যানভাস, সাইজ বদলায়\n• Display zoom density — Apply / Respring / Reset\n  ডিসপ্লে জুম ঘনত্ব")
-                            .font(.system(size: 11))
-                            .foregroundColor(Color(red: 0.6, green: 0.65, blue: 0.75))
-                            .lineSpacing(4)
+                        note("• Sensitivity writer — size untouched\n  সেনসিটিভিটি লেখা — সাইজ বদলায় না\n• Model preset — per-phone point math\n  মডেল প্রিসেট — প্রতি ফোনের পয়েন্ট হিসাব\n• Drag boost / canvas — size does change\n  ড্র্যাগ বুস্ট / ক্যানভাস — সাইজ বদলায়\n• Display zoom density — Apply / Respring / Reset\n  ডিসপ্লে জুম ঘনত্ব\n• Verbose scan report + on-disk log\n  বিস্তারিত স্ক্যান রিপোর্ট আর লগ ফাইল")
                     }
                 }
 
@@ -391,7 +543,7 @@ struct ContentView: View {
             Text(v)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundColor(.white)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -399,12 +551,13 @@ struct ContentView: View {
         Button(action: fn) {
             Text(t)
                 .font(.system(size: 12, weight: .semibold))
+                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 9)
         }
         .buttonStyle(.bordered)
         .tint(c)
-        .disabled(camBusy)
+        .disabled(camBusy || busy)
     }
 
     private func bigButton(_ t: String, _ c: Color, _ fn: @escaping () -> Void) -> some View {
@@ -436,14 +589,6 @@ struct ContentView: View {
         CameraBoost.keys.filter { values[$0.id] != nil }
     }
 
-    private var ceilingNow: Double {
-        displayKeys.first?.ceiling ?? 1.0
-    }
-
-    private var camStatusShort: String {
-        games.isEmpty ? "no game found" : "\(games.count) found"
-    }
-
     private func colorFor(_ v: Double, _ cap: Double) -> Color {
         if v > cap + 0.001 { return Color(red: 1.0, green: 0.5, blue: 0.3) }
         if v >= cap - 0.001 { return Color(red: 0.4, green: 1.0, blue: 0.6) }
@@ -457,8 +602,7 @@ struct ContentView: View {
     }
 
     private var dragBoostText: String {
-        let p = dragBoostPct * 100
-        return String(format: "%+.0f%%", p)
+        String(format: "%+.0f%%", dragBoostPct * 100)
     }
 
     private var dragBoostColor: Color {
@@ -489,29 +633,70 @@ struct ContentView: View {
     // MARK: - actions
 
     private func boot() {
-        scan()
         let p = DensityEngine.probe()
         probeDirect = p.direct
         probeMDC = p.mdc
         refreshCurrent()
-        statusLine = "Ready / প্রস্তুত — Apply চাপুন, তারপর Respring"
+        statusLine = "Ready / প্রস্তুত"
+        AppLog.shared.line("boot v1.2 ios=\(DensityEngine.versionString()) direct=\(p.direct) mdc=\(p.mdc)")
+        log = AppLog.shared.tail()
+        scan()
     }
 
     private func scan() {
         camStatus = "Scanning… / খোঁজা হচ্ছে…"
         DispatchQueue.global(qos: .userInitiated).async {
-            let found = CameraBoost.findGames()
+            let r = CameraBoost.scan()
             DispatchQueue.main.async {
-                games = found
-                if found.isEmpty {
+                report = r
+                games = r.matched
+                if r.matched.isEmpty {
                     camStatus = "✗ Free Fire not found / গেম পাওয়া যায়নি"
                 } else {
                     selected = 0
                     loadValues()
-                    camStatus = "✓ \(found.count) install(s) found / পাওয়া গেছে"
+                    camStatus = "✓ \(r.matched.count) install(s) found / পাওয়া গেছে"
                 }
-                appendLog("scan: \(found.count) game container(s)")
+                let msg = "scan: \(r.summary)"
+                AppLog.shared.line(msg)
+                appendLog(msg)
             }
+        }
+    }
+
+    private func manualLoad() {
+        let raw = manualPick.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else {
+            camStatus = "✗ type a bundle id first / আইডি লিখো"
+            return
+        }
+        let stem = raw.hasSuffix(".plist") ? String(raw.dropLast(6)) : raw
+        let fm = FileManager.default
+        var found: URL?
+
+        for dir in [CameraBoost.dataRoot, CameraBoost.globalPrefs] {
+            guard let uuids = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+            for u in uuids.prefix(CameraBoost.maxContainers) {
+                let p = "\(dir)/\(u)/Library/Preferences/\(stem).plist"
+                if fm.fileExists(atPath: p) { found = URL(fileURLWithPath: p); break }
+                let p2 = "\(dir)/\(u)/\(stem).plist"
+                if fm.fileExists(atPath: p2) { found = URL(fileURLWithPath: p2); break }
+            }
+            if found != nil { break }
+        }
+
+        if let f = found {
+            let g = FoundGame(bundle: stem, label: CameraBoost.label(for: stem), url: f, container: "(manual)")
+            games.insert(g, at: 0)
+            selected = 0
+            camStatus = "✓ manual load / ম্যানুয়াল লোড হয়েছে"
+            AppLog.shared.line("manual load: \(stem) -> \(f.path)")
+            appendLog("manual: \(stem)")
+            loadValues()
+        } else {
+            camStatus = "✗ not found / পাওয়া যায়নি: \(stem)"
+            AppLog.shared.line("manual miss: \(stem)")
+            appendLog("manual miss: \(stem)")
         }
     }
 
@@ -522,20 +707,17 @@ struct ContentView: View {
             let read = CameraBoost.readValues(url)
             DispatchQueue.main.async {
                 var v: [String: Double] = [:]
-                var c: [String: Double] = [:]
                 for k in CameraBoost.keys {
-                    if let got = read[k.id] {
-                        v[k.id] = got.value
-                        c[k.id] = k.ceiling
-                    }
+                    if let got = read[k.id] { v[k.id] = got.value }
                 }
                 values = v
-                ceilings = c
                 if v.isEmpty {
                     camStatus = "⚠ prefs found but no sensitivity keys yet — open Free Fire's settings once\nপ্রিফ আছে কিন্তু কী নেই — গেমে সেটিংস একবার খুলুন"
                 } else {
                     camStatus = "✓ \(v.count) keys read / কী পড়া হয়েছে"
                 }
+                AppLog.shared.line("read \(v.count) keys from \(games[safe: selected]?.bundle ?? "?")")
+                appendLog("read \(v.count) keys")
             }
         }
     }
@@ -544,6 +726,7 @@ struct ContentView: View {
         for k in CameraBoost.keys where values[k.id] != nil {
             values[k.id] = min(v, k.ceiling)
         }
+        appendLog("preset \(v)")
     }
 
     private func presetDefaults() {
@@ -555,6 +738,7 @@ struct ContentView: View {
             "ScopeSensitivity_8": 0.50, "ScopeSensitivity_8x": 0.50,
         ]
         for (k, v) in d where values[k] != nil { values[k] = v }
+        appendLog("dump defaults")
     }
 
     private func applySens() {
@@ -563,37 +747,91 @@ struct ContentView: View {
             camStatus = "✗ no game selected / কোনো গেম নেই"
             return
         }
+        writeSens(values, tag: "manual")
+    }
+
+    private func applyModelSens() {
+        guard let m = currentModel else { return }
+        let sens = ModelPreset.sensitivityTarget(for: m)
+        guard !games.isEmpty else {
+            modelStatus = "✗ scan first — আগে Rescan দাও"
+            return
+        }
+        // Only overwrite keys that exist; the camera tab is where missing keys
+        // get created deliberately.
+        guard !values.isEmpty else {
+            modelStatus = "✗ no keys loaded — Rescan দাও"
+            return
+        }
+        var payload: [String: Double] = [:]
+        for k in CameraBoost.keys where values[k.id] != nil {
+            payload[k.id] = min(sens.give, k.ceiling)
+        }
+        let msg = String(format: "model %@: sens -> %.3f (%d keys)", m.name, sens.give, payload.count)
+        modelStatus = "Writing \(m.name)… / লেখা হচ্ছে…"
+        AppLog.shared.line(msg)
+        appendLog(msg)
+        writeSens(payload, tag: "model \(m.name)") { ok in
+            modelStatus = ok
+                ? String(format: "✓ %@ sens %.3f — reopen Free Fire\nগেম খুলো", m.name, sens.give)
+                : camStatus
+        }
+    }
+
+    private func writeSens(_ payload: [String: Double], tag: String, done: ((Bool) -> Void)? = nil) {
+        guard games.indices.contains(selected) else { done?(false); return }
         let url = games[selected].url
-        let payload = values
         camBusy = true
         camStatus = "Writing… / লেখা হচ্ছে…"
 
         DispatchQueue.global(qos: .userInitiated).async {
-            // Free Fire writes its prefs on exit and would clobber this, so quit it first.
             let killed = CameraBoost.killGame()
             usleep(300_000)
             do {
                 try CameraBoost.write(url: url, values: payload)
                 DispatchQueue.main.async {
+                    let msg = "✓ written \(tag): \(payload.count) keys -> \(games[safe: selected]?.bundle ?? "?")"
+                        + (killed.isEmpty ? "" : " (killed: \(killed.joined(separator: ",")))")
                     camStatus = "✓ written — reopen Free Fire / লেখা হয়েছে — গেম খুলুন"
-                    appendLog("sens apply: \(payload.count) keys -> \(games[safe: selected]?.bundle ?? "?")"
-                              + (killed.isEmpty ? "" : " (killed: \(killed.joined(separator: ",")))"))
+                    AppLog.shared.line(msg)
+                    appendLog(msg)
                     loadValues()
                     camBusy = false
+                    done?(true)
                 }
             } catch let e as CameraBoost.WriteError {
                 DispatchQueue.main.async {
                     camStatus = "✗ \(e.message)"
-                    appendLog("sens apply failed: \(e.message)")
+                    AppLog.shared.line("write failed \(tag): \(e.message)")
+                    appendLog("failed: \(e.message)")
                     camBusy = false
+                    done?(false)
                 }
             } catch {
                 DispatchQueue.main.async {
                     camStatus = "✗ \(error.localizedDescription)"
-                    appendLog("sens apply failed: \(error.localizedDescription)")
+                    AppLog.shared.line("write failed \(tag): \(error.localizedDescription)")
+                    appendLog("failed: \(error.localizedDescription)")
                     camBusy = false
+                    done?(false)
                 }
             }
+        }
+    }
+
+    private func applyModelCanvas() {
+        guard let m = currentModel else { return }
+        let sc = ModelPreset.canvasScale(for: m)
+        scale = sc
+        let msg = String(format: "model %@: canvas scale %.3f", m.name, sc)
+        modelStatus = "Setting canvas… / ক্যানভাস বসানো হচ্ছে…"
+        AppLog.shared.line(msg)
+        appendLog(msg)
+        applyScale(sc) { ok in
+            let cp = ModelPreset.canvasPoints(at: sc, for: m)
+            modelStatus = ok
+                ? String(format: "✓ %@ canvas %d×%d pts — Respring দিন\nআইকন ছোট হবে", m.name, cp.w, cp.h)
+                : dispStatus
         }
     }
 
@@ -605,6 +843,7 @@ struct ContentView: View {
                 camStatus = killed.isEmpty
                     ? "✗ Free Fire not running / গেম চলছে না"
                     : "✓ quit: \(killed.joined(separator: ", ")) / বন্ধ হয়েছে"
+                AppLog.shared.line("kill: \(killed.isEmpty ? "nothing" : killed.joined(separator: ","))")
                 appendLog("kill: \(killed.isEmpty ? "nothing" : killed.joined(separator: ","))")
                 camBusy = false
             }
@@ -624,24 +863,29 @@ struct ContentView: View {
         log = (log.isEmpty ? "" : log + "\n") + "[\(stamp)] \(line)"
     }
 
-    private func applyScale(_ s: Double) {
-        guard !busy else { return }
+    private func applyScale(_ s: Double, done: ((Bool) -> Void)? = nil) {
+        guard !busy else { done?(false); return }
         busy = true
         dispStatus = "Applying… / প্রয়োগ হচ্ছে…"
         let m = method
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = DensityEngine.apply(scale: s, method: m)
             DispatchQueue.main.async {
+                var ok = false
                 switch outcome {
                 case .success(let via, let w, let h):
+                    ok = true
                     dispStatus = "✓ \(via) write — \(w)×\(h) — Respring দিন"
                     appendLog(String(format: "display apply %.2f× -> %d×%d via %@", s, w, h, via))
+                    AppLog.shared.line(String(format: "display apply %.2f -> %dx%d via %@", s, w, h, via))
                     refreshCurrent()
                 case .failure(let msg):
                     dispStatus = "✗ \(msg)"
                     appendLog("display failed: \(msg.replacingOccurrences(of: "\n", with: " | "))")
+                    AppLog.shared.line("display failed: \(msg.replacingOccurrences(of: "\n", with: " | "))")
                 }
                 busy = false
+                done?(ok)
             }
         }
     }
@@ -655,6 +899,7 @@ struct ContentView: View {
     private func respring() {
         guard !busy else { return }
         appendLog("respring / রিসপ্রিং")
+        AppLog.shared.line("respring")
         dispStatus = "Respringing… / রিসপ্রিং হচ্ছে…"
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) {
             Respring.perform()
