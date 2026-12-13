@@ -37,17 +37,19 @@ xcrun swiftc -sdk "$SDK" -target "$TARGET" -O -parse-as-library \
 echo "[3/4] bundle..."
 make_ipa() {
     local variant="$1" ents="$2"
-    local dir="$OUT/Payload-$variant/$APP.app"
-    mkdir -p "$dir"
-    cp "$OUT/$APP" "$dir/$APP"
-    cp "$SRC/Info.plist" "$dir/Info.plist"
+    local stage="$OUT/stage-$variant"
+    local app="$stage/Payload/$APP.app"
+    mkdir -p "$app"
+    cp "$OUT/$APP" "$app/$APP"
+    cp "$SRC/Info.plist" "$app/Info.plist"
     if command -v ldid >/dev/null 2>&1; then
-        ldid -S"$ents" "$dir/$APP"
+        ldid -S"$ents" "$app/$APP"
     else
         echo "  ldid not found — using codesign ad-hoc"
-        codesign --force --sign - --entitlements "$ents" "$dir/$APP"
+        codesign --force --sign - --entitlements "$ents" "$app/$APP"
     fi
-    (cd "$OUT/Payload-$variant" && zip -qry "../$APP-$variant.ipa" "$APP.app")
+    rm -f "$OUT/$APP-$variant.ipa"
+    (cd "$stage" && zip -qry "../$APP-$variant.ipa" Payload)
 }
 
 echo "[4/4] sign + zip..."
