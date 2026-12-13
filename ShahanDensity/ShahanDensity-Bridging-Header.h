@@ -6,4 +6,7 @@
 
 void do_respring(void);
 
+// 0 = process matched and died, 1 = no such process, -1 = spawn failed
+int kill_process(const char *name);
+
 #endif
