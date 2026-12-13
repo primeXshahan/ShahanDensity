@@ -92,18 +92,20 @@ struct ContentView: View {
     }
 
     private var brand: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Shahan Density")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .foregroundColor(.white)
-            Spacer()
-            Text("v1.1")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(Color(red: 0.4, green: 0.5, blue: 0.6))
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Shahan Density")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundColor(.white)
+                Spacer()
+                Text("v1.1")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(Color(red: 0.4, green: 0.5, blue: 0.6))
+            }
+            Text("শাহান ডেনসিটি — ক্যামেরা স্পিড ও ডিসপ্লে ঘনত্ব")
+                .font(.system(size: 12))
+                .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1.0))
         }
-        Text("শাহান ডেনসিটি — ক্যামেরা স্পিড ও ডিসপ্লে ঘনত্ব")
-            .font(.system(size: 12))
-            .foregroundColor(Color(red: 0.4, green: 0.8, blue: 1.0))
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
