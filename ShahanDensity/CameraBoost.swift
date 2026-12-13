@@ -157,7 +157,7 @@ enum CameraBoost {
                     guard let names = try? fm.contentsOfDirectory(atPath: "\(bundleRoot)/\(uuid)") else { continue }
                     for n in names where n.hasSuffix(".app") {
                         let infoPath = "\(bundleRoot)/\(uuid)/\(n)/Info.plist"
-                        guard let data = try? Data(contentsOf: infoPath),
+                        guard let data = try? Data(contentsOf: URL(fileURLWithPath: infoPath)),
                               let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
                               let dict = obj as? [String: Any],
                               let bid = dict["CFBundleIdentifier"] as? String else { continue }
