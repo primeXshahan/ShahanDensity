@@ -18,6 +18,32 @@ struct ProbeResult {
     let mdc: String
 }
 
+// Portrait w/h for each look. Anything wider than the panel's 0.5622 shows more
+// horizontally, which is what "iPad view" means in game. Narrower (18:9, 19.5:9)
+// is the opposite: newer phones trade horizontal view for vertical.
+enum AspectPreset: String, CaseIterable, Identifiable {
+    case native = "16:9 (panel)"
+    case r18    = "18:9"
+    case r195   = "19.5:9"
+    case r32    = "3:2"
+    case ipad   = "iPad 4:3"
+
+    var id: String { rawValue }
+
+    var ratio: Double {
+        switch self {
+        case .native: return 750.0 / 1334.0
+        case .r18:    return 9.0 / 18.0
+        case .r195:   return 9.0 / 19.5
+        case .r32:    return 2.0 / 3.0
+        case .ipad:   return 3.0 / 4.0
+        }
+    }
+
+    // Positive = wider horizontal view than stock, negative = narrower.
+    var widening: Double { ratio / DensityEngine.defaultAspect - 1.0 }
+}
+
 final class DensityEngine {
     static let targetPath = "/var/mobile/Library/Preferences/com.apple.iokit.IOMobileGraphicsFamily.plist"
     static let defaultW = 750
@@ -25,16 +51,35 @@ final class DensityEngine {
     static let minScale = 0.8
     static let maxScale = 1.3
 
+    static let defaultAspect = Double(defaultW) / Double(defaultH)   // 0.5622, the panel's own 16:9
+
     // Panel output stays 750x1334. Canvas = panel pixels / UI scale factor.
     // s = 1.00 -> 750x1334 (system default), s > 1 -> bigger UI, s < 1 -> smaller UI, more fits on screen.
     // Same file Apple's Settings > Display & Brightness > Display Zoom toggle writes.
     static func canvas(for scale: Double) -> (w: Int, h: Int) {
+        canvas(for: scale, aspect: defaultAspect)
+    }
+
+    // Height is driven by scale, width by the requested aspect, so a wider aspect
+    // widens the canvas and nothing else. The game derives horizontal FOV from
+    // Screen.width/height (SetCameraFovAccordingToResolution), which is the only
+    // FOV lever reachable without injecting into the process.
+    // 0.40...1.60 bounds a corrupted slider from asking for an absurd buffer.
+    static func canvas(for scale: Double, aspect aspectIn: Double) -> (w: Int, h: Int) {
         let s = min(max(scale, minScale), maxScale)
+        let a = min(max(aspectIn, 0.40), 1.60)
         func evenFloor(_ v: Double) -> Int {
             let r = Int(v.rounded())
             return r % 2 == 0 ? r : r - 1
         }
-        return (evenFloor(Double(defaultW) / s), evenFloor(Double(defaultH) / s))
+        let h = evenFloor(Double(defaultH) / s)
+        let w = max(320, evenFloor(Double(h) * a))
+        return (w, h)
+    }
+
+    static func currentAspect() -> Double? {
+        guard let c = currentCanvas(), c.h > 0 else { return nil }
+        return Double(c.w) / Double(c.h)
     }
 
     static func currentCanvas() -> (w: Int, h: Int)? {
@@ -88,7 +133,15 @@ final class DensityEngine {
     }
 
     static func apply(scale: Double, method: WriteMethod) -> ApplyOutcome {
-        let (w, h) = canvas(for: scale)
+        apply(scale: scale, aspect: defaultAspect, method: method)
+    }
+
+    static func apply(scale: Double, aspect: Double, method: WriteMethod) -> ApplyOutcome {
+        let (w, h) = canvas(for: scale, aspect: aspect)
+        return apply(w: w, h: h, method: method)
+    }
+
+    static func apply(w: Int, h: Int, method: WriteMethod) -> ApplyOutcome {
         switch method {
         case .direct:
             return direct(w: w, h: h)

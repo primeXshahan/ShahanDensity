@@ -96,6 +96,34 @@ enum CameraBoost {
         return bundle
     }
 
+    // Identity by content: the game's own sensitivity keys. Filename matching
+    // misses regional and repackaged bundle ids; this does not.
+    static func looksLikeGamePrefs(_ dict: [String: Any]) -> Bool {
+        for k in ["Sensitivity", "Sensitivity1P", "AuxAimSensitivity"] where dict[k] != nil {
+            return true
+        }
+        return dict.keys.contains { $0.hasPrefix("ScopeSensitivity_") }
+    }
+
+    // Non-sensitivity switches the game exposes as PlayerPrefs. Each has its own
+    // value on purpose — these are toggles, not a 0...1 range, so "MAX all"
+    // must never touch them.
+    struct PerfKey {
+        let id: String
+        let label: String
+        let labelBn: String
+        let value: Int
+    }
+
+    static let perfKeys: [PerfKey] = [
+        PerfKey(id: "HighFPS",          label: "High FPS",         labelBn: "হাই এফপিএস",   value: 1),
+        PerfKey(id: "SmoothHighFrame",  label: "Smooth high frame", labelBn: "স্মুথ ফ্রেম",  value: 1),
+        PerfKey(id: "ShowShadow",       label: "Shadows off",      labelBn: "শ্যাডু বন্ধ",   value: 0),
+        PerfKey(id: "AimAssist",        label: "Aim assist",       labelBn: "এইম অ্যাসিস্ট", value: 1),
+        // NotchScreen is deliberately absent: iPhone 7 has no notch, and forcing
+        // it on shifts the HUD anchors.
+    ]
+
     // Broad, verbose scan. A miss must come back with counts, not silence.
     static func scan() -> ScanReport {
         var rep = ScanReport()
@@ -113,6 +141,14 @@ enum CameraBoost {
             return rep
         }
 
+        // Bounded on three axes: container count, file count, and total bytes.
+        // A prefs plist is a few KB, so 512 KB is already generous — this keeps a
+        // boot scan under a second and off the main thread either way.
+        var contentParsed = 0
+        var contentBytes: Int64 = 0
+        let contentCap = 600
+        let byteCap: Int64 = 32 * 1024 * 1024
+
         for uuid in uuids.prefix(maxContainers) {
             let prefDir = "\(dataRoot)/\(uuid)/Library/Preferences"
             guard let entries = try? fm.contentsOfDirectory(atPath: prefDir) else { continue }
@@ -120,16 +156,39 @@ enum CameraBoost {
                 guard e.lowercased().hasSuffix(".plist") else { continue }
                 rep.prefsSeen += 1
                 let stem = String(e.dropLast(6))
-                let hit = isGameBundle(stem)
-                if hit {
+                let path = prefDir + "/" + e
+                if isGameBundle(stem) {
                     rep.matched.append(FoundGame(bundle: stem,
                                                  label: label(for: stem),
-                                                 url: URL(fileURLWithPath: prefDir + "/" + e),
+                                                 url: URL(fileURLWithPath: path),
                                                  container: uuid))
-                } else if !stem.isEmpty {
-                    rep.allBundleIds.append(stem)
+                    continue
+                }
+                if !stem.isEmpty { rep.allBundleIds.append(stem) }
+
+                // The filename did not name the game. Ask the file what it is:
+                // a regional bundle id we do not recognise still carries the
+                // game's own sensitivity keys. This is the match that a
+                // filename-only scan silently misses.
+                guard contentParsed < contentCap, contentBytes < byteCap,
+                      let attrs = try? fm.attributesOfItem(atPath: path),
+                      let sz = attrs[.size] as? Int64, sz > 0, sz < 512_000,
+                      let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                      let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+                      let dict = obj as? [String: Any] else { continue }
+                contentParsed += 1
+                contentBytes += sz
+                if looksLikeGamePrefs(dict) {
+                    rep.matched.append(FoundGame(bundle: stem,
+                                                 label: label(for: stem) + " (content match)",
+                                                 url: URL(fileURLWithPath: path),
+                                                 container: uuid))
+                    rep.notes.append("content match: \(e)")
                 }
             }
+        }
+        if contentParsed > 0 {
+            rep.notes.append("content-parsed \(contentParsed) plist(s), \(contentBytes / 1024) KB")
         }
 
         // ---- pass 2: the shared /var/mobile/Library/Preferences dir ----
@@ -203,6 +262,62 @@ enum CameraBoost {
         return out
     }
 
+    // Generic reader for the perf toggles: same plist, different id list.
+    static func readIds(_ url: URL, ids: [String]) -> [String: Double] {
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = obj as? [String: Any] else { return [:] }
+        var out: [String: Double] = [:]
+        for id in ids {
+            if let n = dict[id] as? NSNumber { out[id] = n.doubleValue }
+            else if let s = dict[id] as? String, let d = Double(s) { out[id] = d }
+        }
+        return out
+    }
+
+    // Proves the whole path in one shot: open the game's plist, add a key, read
+    // it back, then restore the file byte-for-byte as it was. Without this a
+    // scan that found nothing and a write that silently failed look identical.
+    static let probeKey = "ShahanDensityProbe"
+
+    static func probeWrite(url: URL) -> String {
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              var dict = obj as? [String: Any] else {
+            return "✗ cannot read game plist / গেম প্রিফ পড়া যায়নি"
+        }
+        let original = dict[probeKey]
+        dict[probeKey] = NSNumber(value: 4242)
+        guard let out = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) else {
+            return "✗ serialize failed / সিরিয়ালাইজ ব্যর্থ"
+        }
+        do {
+            try out.write(to: url, options: .atomic)
+        } catch {
+            return "✗ write denied: \(error.localizedDescription) / লেখা নিষিদ্ধ"
+        }
+
+        let ok: Bool
+        if let back = try? Data(contentsOf: url),
+           let bobj = try? PropertyListSerialization.propertyList(from: back, options: [], format: nil),
+           let bdict = bobj as? [String: Any],
+           let got = (bdict[probeKey] as? NSNumber)?.intValue {
+            ok = (got == 4242)
+        } else {
+            ok = false
+        }
+        guard ok else {
+            return "✗ wrote but read back wrong / লেখা পড়ে মিলছে না"
+        }
+
+        // Restore — the probe must leave no trace behind.
+        if let original = original { dict[probeKey] = original } else { dict.removeValue(forKey: probeKey) }
+        if let restore = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) {
+            try? restore.write(to: url, options: .atomic)
+        }
+        return "✓ write + read-back OK on \(url.lastPathComponent) / লেখা-পড়া কাজ করে"
+    }
+
     enum WriteError: Error {
         case unreadable
         case notWritable
@@ -222,13 +337,23 @@ enum CameraBoost {
               var dict = obj as? [String: Any] else { throw WriteError.unreadable }
 
         for (k, v) in values {
-            // Preserve the on-disk type: a string stays a string, a number stays a number.
+            // Preserve the on-disk type: a string stays a string, and a number
+            // keeps its width. Unity reads these through CFPreferences — a bool
+            // rewritten as a 64-bit int does not round-trip the same way.
             if let s = dict[k] as? String {
                 // %g keeps the game's own "0.8" / "1" style instead of forcing decimals.
                 dict[k] = s.contains(".") ? String(format: "%.4f", v) : String(format: "%g", v)
-            } else {
-                dict[k] = NSNumber(value: v)
+                continue
             }
+            if let n = dict[k] as? NSNumber {
+                switch String(cString: n.objCType) {
+                case "c", "B":                 dict[k] = NSNumber(value: v != 0)
+                case "s", "i", "l", "q", "Q":  dict[k] = NSNumber(value: Int64(v.rounded()))
+                default:                       dict[k] = NSNumber(value: v)
+                }
+                continue
+            }
+            dict[k] = NSNumber(value: v)
         }
 
         guard let out = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)

@@ -19,9 +19,12 @@ struct ContentView: View {
     @State private var games: [FoundGame] = []
     @State private var selected: Int = 0
     @State private var values: [String: Double] = [:]
+    @State private var perf: [String: Double] = [:]
+    @State private var perfStatus = "—"
     @State private var camBusy = false
     @State private var camStatus = "Scanning for Free Fire… / খোঁজা হচ্ছে…"
     @State private var manualPick = ""
+    @State private var canaryStatus = "—"
 
     // model tab
     @State private var modelIdx: Int = 7          // 15 Pro Max by default
@@ -29,6 +32,7 @@ struct ContentView: View {
 
     // display tab
     @State private var scale: Double = 1.0
+    @State private var aspectPreset: AspectPreset = .native
     @State private var method: WriteMethod = .auto
     @State private var busy = false
     @State private var dispStatus = "Checking… / যাচাই হচ্ছে…"
@@ -283,6 +287,8 @@ struct ContentView: View {
                     }
                 }
 
+                perfCard
+
                 dragBoostCard
                 Color.clear.frame(height: 6)
             }
@@ -307,6 +313,52 @@ struct ContentView: View {
                 Text(previewText)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundColor(Color(red: 0.4, green: 1.0, blue: 0.6))
+            }
+        }
+    }
+
+    private var perfCard: some View {
+        card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    label("Performance / পারফরম্যান্স")
+                    Spacer()
+                    Button("Load / পড়ুন") { loadPerf() }
+                        .font(.system(size: 11, weight: .semibold))
+                        .buttonStyle(.bordered)
+                        .tint(.cyan)
+                }
+
+                if perf.isEmpty {
+                    note("কী পাওয়া যায়নি — গেম একবার খুলে বন্ধ করো, তারপর Load।\nNo keys — launch Free Fire once, quit, then Load.")
+                } else {
+                    ForEach(CameraBoost.perfKeys, id: \.id) { k in
+                        HStack {
+                            Text("\(k.label) / \(k.labelBn)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.white)
+                            Spacer()
+                            Text(perf[k.id].map { String(format: "%.0f", $0) } ?? "—")
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .foregroundColor(perfColor(k))
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        action("Smooth — no lag\nস্মুথ — ল্যাগ নেই", .green) {
+                            applyPerf(["HighFPS": 1, "SmoothHighFrame": 1, "ShowShadow": 0])
+                        }
+                        action("Shadows on\nশ্যাডু চালু", .orange) {
+                            applyPerf(["ShowShadow": 1])
+                        }
+                    }
+                }
+
+                Text(perfStatus)
+                    .font(.system(size: 12))
+                    .foregroundColor(statusColor(perfStatus))
+                    .lineSpacing(3)
+
+                note("Smooth = HighFPS 1 + SmoothHighFrame 1 + shadows off. Fewer draw calls, steadier frame time, no size change.\nস্মুথ = হাই এফপিএস চালু, শ্যাডু বন্ধ। সাইজ বদলায় না।")
             }
         }
     }
@@ -436,6 +488,8 @@ struct ContentView: View {
                     }
                 }
 
+                aspectCard
+
                 card {
                     VStack(alignment: .leading, spacing: 8) {
                         label("Write method / লেখার পদ্ধতি")
@@ -473,6 +527,62 @@ struct ContentView: View {
         }
     }
 
+    private var aspectCard: some View {
+        let target = aspectPreset.ratio
+        let c = DensityEngine.canvas(for: scale, aspect: target)
+        let widening = target / DensityEngine.defaultAspect - 1.0
+        let live = DensityEngine.currentAspect() ?? DensityEngine.defaultAspect
+
+        return card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    label("iPad view / অ্যাসপেক্ট")
+                    Spacer()
+                    Text(String(format: "live %.3f", live))
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundColor(live > DensityEngine.defaultAspect + 0.01
+                            ? Color(red: 0.4, green: 1.0, blue: 0.6)
+                            : Color(red: 0.6, green: 0.65, blue: 0.75))
+                }
+
+                Picker("", selection: $aspectPreset) {
+                    ForEach(AspectPreset.allCases) { p in Text(p.rawValue).tag(p) }
+                }
+                .pickerStyle(.segmented)
+                .tint(.cyan)
+
+                Text("→ canvas \(c.w)×\(c.h)")
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundColor(Color(red: 0.4, green: 1.0, blue: 0.6))
+
+                Text(String(format: "horizontal view %+.0f%% vs panel", widening * 100))
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundColor(widening > 0.01 ? Color(red: 0.4, green: 1.0, blue: 0.6)
+                                   : widening < -0.01 ? Color(red: 1.0, green: 0.7, blue: 0.3)
+                                   : .white)
+
+                bigButton("Apply aspect / অ্যাসপেক্ট প্রয়োগ", .blue) { applyAspect() }
+
+                note("iPad 4:3 = প্যানেলের চেয়ে চওড়া দৃশ্য — এটাই iPad view। 19.5:9 ওল্ট কাজ, চওড়া কমায়।\nSize DOES change — Reset to Default brings it back. If it letterboxes, that is the system refusing the aspect; Reset.")
+            }
+        }
+    }
+
+    private var aspectColor: Color {
+        let live = DensityEngine.currentAspect() ?? DensityEngine.defaultAspect
+        if live > DensityEngine.defaultAspect + 0.01 { return Color(red: 0.4, green: 1.0, blue: 0.6) }
+        if live < DensityEngine.defaultAspect - 0.01 { return Color(red: 1.0, green: 0.7, blue: 0.3) }
+        return .white
+    }
+
+    private func applyAspect() {
+        let a = aspectPreset.ratio
+        let (w, h) = DensityEngine.canvas(for: scale, aspect: a)
+        AppLog.shared.line("aspect \(aspectPreset.rawValue) -> \(w)x\(h)")
+        appendLog("aspect \(aspectPreset.rawValue) -> \(w)x\(h)")
+        applyCanvas(w, h)
+    }
+
     // MARK: - STATUS
 
     private var statusTab: some View {
@@ -488,6 +598,19 @@ struct ContentView: View {
                         row("MDC", probeMDC)
                         row("Games", games.isEmpty ? "none" : "\(games.count)")
                         row("Log", AppLog.shared.sizeString())
+                        Divider().background(Color.white.opacity(0.15))
+                        HStack {
+                            label("Write test / লেখা পরীক্ষা")
+                            Spacer()
+                            Button("Run / চালান") { runCanary() }
+                                .font(.system(size: 11, weight: .semibold))
+                                .buttonStyle(.bordered)
+                                .tint(.cyan)
+                        }
+                        Text(canaryStatus)
+                            .font(.system(size: 12))
+                            .foregroundColor(statusColor(canaryStatus))
+                            .lineSpacing(3)
                         Divider().background(Color.white.opacity(0.15))
                         Text(statusLine)
                             .font(.system(size: 12))
@@ -597,7 +720,7 @@ struct ContentView: View {
     }
 
     private var dragBoostPct: Double {
-        let c = DensityEngine.canvas(for: scale)
+        let c = DensityEngine.canvas(for: scale, aspect: aspectPreset.ratio)
         return (Double(c.w) / Double(DensityEngine.defaultW)) - 1.0
     }
 
@@ -618,7 +741,7 @@ struct ContentView: View {
     }
 
     private var previewText: String {
-        let c = DensityEngine.canvas(for: scale)
+        let c = DensityEngine.canvas(for: scale, aspect: aspectPreset.ratio)
         return "→ canvas \(c.w)×\(c.h)   (default 750×1334)"
     }
 
@@ -655,6 +778,7 @@ struct ContentView: View {
                 } else {
                     selected = 0
                     loadValues()
+                    loadPerf()
                     camStatus = "✓ \(r.matched.count) install(s) found / পাওয়া গেছে"
                 }
                 let msg = "scan: \(r.summary)"
@@ -823,6 +947,7 @@ struct ContentView: View {
         guard let m = currentModel else { return }
         let sc = ModelPreset.canvasScale(for: m)
         scale = sc
+        aspectPreset = .native          // model math assumes the panel's own 16:9
         let msg = String(format: "model %@: canvas scale %.3f", m.name, sc)
         modelStatus = "Setting canvas… / ক্যানভাস বসানো হচ্ছে…"
         AppLog.shared.line(msg)
@@ -832,6 +957,67 @@ struct ContentView: View {
             modelStatus = ok
                 ? String(format: "✓ %@ canvas %d×%d pts — Respring দিন\nআইকন ছোট হবে", m.name, cp.w, cp.h)
                 : dispStatus
+        }
+    }
+
+    private func perfColor(_ k: CameraBoost.PerfKey) -> Color {
+        guard let v = perf[k.id] else { return .gray }
+        return Int(v) == k.value
+            ? Color(red: 0.4, green: 1.0, blue: 0.6)
+            : Color(red: 1.0, green: 0.7, blue: 0.3)
+    }
+
+    private func loadPerf() {
+        guard games.indices.contains(selected) else {
+            perfStatus = "✗ scan first / আগে Rescan"
+            return
+        }
+        let url = games[selected].url
+        let ids = CameraBoost.perfKeys.map { $0.id }
+        DispatchQueue.global(qos: .utility).async {
+            let r = CameraBoost.readIds(url, ids: ids)
+            DispatchQueue.main.async {
+                perf = r
+                perfStatus = r.isEmpty
+                    ? "⚠ no perf keys yet / পারফ কী নেই"
+                    : "✓ \(r.count)/\(ids.count) keys read / কী পড়া হয়েছে"
+                AppLog.shared.line("perf read \(r.count)/\(ids.count)")
+                appendLog("perf: \(r.count)/\(ids.count) keys")
+            }
+        }
+    }
+
+    private func applyPerf(_ overrides: [String: Int]) {
+        guard games.indices.contains(selected) else {
+            perfStatus = "✗ scan first / আগে Rescan"
+            return
+        }
+        var payload: [String: Double] = [:]
+        for (k, v) in overrides { payload[k] = Double(v) }
+        perfStatus = "Writing… / লেখা হচ্ছে…"
+        AppLog.shared.line("perf apply \(payload)")
+        writeSens(payload, tag: "perf") { ok in
+            perfStatus = ok
+                ? "✓ perf written — reopen Free Fire / লেখা হয়েছে, গেম খুলুন"
+                : camStatus
+            loadPerf()
+        }
+    }
+
+    private func runCanary() {
+        guard games.indices.contains(selected) else {
+            canaryStatus = "✗ scan first / আগে Rescan"
+            return
+        }
+        let url = games[selected].url
+        canaryStatus = "Testing… / পরীক্ষা চলছে…"
+        DispatchQueue.global(qos: .utility).async {
+            let r = CameraBoost.probeWrite(url: url)
+            DispatchQueue.main.async {
+                canaryStatus = r
+                AppLog.shared.line("canary: \(r)")
+                appendLog("canary: \(r)")
+            }
         }
     }
 
@@ -864,25 +1050,31 @@ struct ContentView: View {
     }
 
     private func applyScale(_ s: Double, done: ((Bool) -> Void)? = nil) {
+        let (w, h) = DensityEngine.canvas(for: s, aspect: aspectPreset.ratio)
+        applyCanvas(w, h, done: done)
+    }
+
+    private func applyCanvas(_ w: Int, _ h: Int, done: ((Bool) -> Void)? = nil) {
         guard !busy else { done?(false); return }
         busy = true
         dispStatus = "Applying… / প্রয়োগ হচ্ছে…"
         let m = method
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = DensityEngine.apply(scale: s, method: m)
+            let outcome = DensityEngine.apply(w: w, h: h, method: m)
             DispatchQueue.main.async {
                 var ok = false
                 switch outcome {
-                case .success(let via, let w, let h):
+                case .success(let via, let ww, let hh):
                     ok = true
-                    dispStatus = "✓ \(via) write — \(w)×\(h) — Respring দিন"
-                    appendLog(String(format: "display apply %.2f× -> %d×%d via %@", s, w, h, via))
-                    AppLog.shared.line(String(format: "display apply %.2f -> %dx%d via %@", s, w, h, via))
+                    dispStatus = "✓ \(via) write — \(ww)×\(hh) — Respring দিন"
+                    appendLog(String(format: "canvas apply %d×%d via %@", ww, hh, via))
+                    AppLog.shared.line(String(format: "canvas apply %d×%d via %@", ww, hh, via))
                     refreshCurrent()
                 case .failure(let msg):
                     dispStatus = "✗ \(msg)"
-                    appendLog("display failed: \(msg.replacingOccurrences(of: "\n", with: " | "))")
-                    AppLog.shared.line("display failed: \(msg.replacingOccurrences(of: "\n", with: " | "))")
+                    let flat = msg.replacingOccurrences(of: "\n", with: " | ")
+                    appendLog("canvas failed: \(flat)")
+                    AppLog.shared.line("canvas failed: \(flat)")
                 }
                 busy = false
                 done?(ok)
@@ -893,7 +1085,8 @@ struct ContentView: View {
     private func reset() {
         guard !busy else { return }
         scale = 1.0
-        applyScale(1.0)
+        aspectPreset = .native
+        applyCanvas(DensityEngine.defaultW, DensityEngine.defaultH)
     }
 
     private func respring() {
